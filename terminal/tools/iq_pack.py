@@ -458,7 +458,8 @@ def expert_layout(model: Model, src: pathlib.Path):
     # drafter loads its own 512 experts from tools/mtp_rt.py's rt/experts.bin.  Emitting a
     # nextn row therefore only makes the pack unloadable ("a malformed line").  Leave out the
     # declared nextn blocks (the top ones) so native_experts.txt covers the trunk exactly.  Absent key -> 0.
-    nextn = int(model.files[0].metadata.get("qwen4exp.nextn_predict_layers", 0) or 0)
+    files = getattr(model, "files", None)          # upstream's v0.2.11 tests build a model without files
+    nextn = int(files[0].metadata.get("qwen4exp.nextn_predict_layers", 0) or 0) if files else 0
     if nextn > 0:
         blocks = [b for b in blocks if b <= blocks[-1] - nextn]
         if not blocks:

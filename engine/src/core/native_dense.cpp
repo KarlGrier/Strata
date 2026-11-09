@@ -194,7 +194,12 @@ bool eligible(const strata::TensorInfo& tensor, bool include_ple_key) {
         ".hc_attn_fn.weight", ".hc_ffn_fn.weight",
         ".indexer.attn_q_b.weight", ".indexer.attn_k.weight", ".indexer.proj.weight",
         ".indexer_compressor_gate.weight", ".indexer_compressor_value.weight",
-        ".engram_kv.weight", ".nextn.eh_proj.weight"};
+        ".engram_kv.weight", ".nextn.eh_proj.weight",
+        // MTP/nextn prediction head (qwen4exp.nextn_predict_layers > 0): the 2-D projections of the draft
+        // block sit in the last block alongside a normal trunk layer, so without them the loader finds a
+        // shape-only pack row and aborts (#619; .nextn.eh_proj.weight is upstream's own entry above since
+        // v0.2.24). The 1-D nextn norms are excluded by the caller's shape.size() == 2 test.
+        ".nextn.hc_head_down.weight", ".nextn.hc_head_up.weight"};
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
     return false;
 }

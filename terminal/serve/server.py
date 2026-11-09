@@ -1527,6 +1527,13 @@ class StrataEngine:
         # Hy4-Flash (serve/hy4_kind.py): its pictures are files the engine reads and encodes itself, one `image=<path>` key each, in prompt order (spaces and % in a path as %20 and %25)
         for p in sampling.get("strata_hy4_images") or []:
             keys += " image=" + hy4_kind.encode_path(p)
+        # (local, 2026-10-19) "strata_owner": "research" tags what this request leaves in the conversation cache;
+        # "strata_chat_drop": "research" drops every parked conversation with that tag before the request (a research
+        # run's report stage; deep-research's proxy sends both).  A short word only; anything else is not sent.
+        for field, key in (("strata_owner", "owner"), ("strata_chat_drop", "chat_drop")):
+            v = sampling.get(field)
+            if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", v):
+                keys += f" {key}={v}"
         # #2228: the pictures' keys (hex, in prompt order): the engine matches a picture by them, not by its embeddings
         ik = sampling.get("strata_img_keys")
         if isinstance(ik, list) and ik and all(isinstance(k, str) and k and all(c in "0123456789abcdef" for c in k)

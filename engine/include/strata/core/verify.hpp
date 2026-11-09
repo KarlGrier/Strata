@@ -905,6 +905,11 @@ private:
     PeerExperts* peer_ = nullptr;
     int parity_ = 0;
     bool peer_autonomous_ = false;
+    // round 11 A.2 (STRATA_ROUTER_Q8K=1): the doorbell also writes ggml's Q8_K rows of the FFN input (T rows of
+    // n_embd / 256 blocks of 292 bytes) for the CPU pool; one device counter per token group for the last block's ring
+    uint8_t* h_xk_ = nullptr;    uint8_t* m_xk_ = nullptr;
+    int64_t xk_stride_ = 0;
+    unsigned* q8k_ctr_ = nullptr;
 
     // device
     void* arena_ = nullptr;

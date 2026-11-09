@@ -921,6 +921,7 @@ private:
     float *cd_omega_ = nullptr;                                          // Looped adapter per-token LoopCD omega [T]
 #endif
     float *inj_ = nullptr, *inj2_ = nullptr, *lo_ = nullptr, *rs_ = nullptr, *xn_ = nullptr;
+    float* grfk_ = nullptr;   // round 11 B.1: the fork read's own scratch (0.1.39's batched PLE writes into xn_)
     uint8_t* xq_ = nullptr;                                   // T columns of q8_1
     uint8_t* xil_ = nullptr;                                  // fork F4: the interleaved copy of xq_'s 2-4 columns
     uint8_t* sh_xq_ = nullptr;                                // T columns of q8_1 for shared expert branch

@@ -452,6 +452,17 @@ def expert_layout(model: Model, src: pathlib.Path):
         return "the model has no expert tensors (blk.N.ffn_{gate,up,down}_exps.weight)"
     # Enumerate routing blocks after the dense prefix.
     blocks = sorted({int(n.split(".")[1]) for n in exps})
+    # A model with an MTP/nextn prediction block carries ffn_*_exps in that block too
+    # (qwen4exp.nextn_predict_layers > 0).  The engine's expert table is TRUNK-only: its
+    # parser bounds-checks l < n_layers, its layout arrays are sized n_layers, and the MTP
+    # drafter loads its own 512 experts from tools/mtp_rt.py's rt/experts.bin.  Emitting a
+    # nextn row therefore only makes the pack unloadable ("a malformed line").  Leave out the
+    # declared nextn blocks (the top ones) so native_experts.txt covers the trunk exactly.  Absent key -> 0.
+    nextn = int(model.files[0].metadata.get("qwen4exp.nextn_predict_layers", 0) or 0)
+    if nextn > 0:
+        blocks = [b for b in blocks if b <= blocks[-1] - nextn]
+        if not blocks:
+            return "the model declares %d nextn blocks and has no trunk block with experts" % nextn
     block_base = blocks[0]
     # "layer" as ever, where every block routes experts (every model packed before hy4-flash); "block" where the dense prefix makes the two differ
     noun = "layer" if block_base == 0 else "block"

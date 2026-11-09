@@ -20411,7 +20411,8 @@ int main(int argc, char** argv) {
                     live_ok = true;
                     if (nan_flush) {   // #879: the file replaced the poisoned session; the parked ones go (no slots here)
                         nan_flush = false;
-                        const size_t n_parked = conversations.clear() + spill_clear();   // (the SSD tier's and the writer's too)
+                        const size_t n_parked = conversations.clear() + spill_clear() + chat_parked.size();   // (the SSD tier's and the writer's too; --chat-cache's too)
+                        chat_parked.clear();
                         std::fprintf(stderr, "strata serve: after non-finite logits (#879): the restored session "
                                              "replaces the live one; dropped %zu parked conversation%s\n", n_parked,
                                      n_parked == 1 ? "" : "s");
@@ -20915,6 +20916,9 @@ int main(int argc, char** argv) {
                 checks.clear();
                 tail_ckpt_len = -1;
                 const size_t n_parked = conversations.clear() + spill_clear();   // (the SSD tier's and the writer's too)
+                // --chat-cache: our parked conversations go too, as upstream's (they may carry the poison)
+                const size_t n_chat = chat_parked.size();
+                chat_parked.clear();
                 size_t n_slots = 0, n_running = 0;
                 for (BSlot& sl : bs)
                     if (sl.active) {   // a running slot finishes its reply, but is not kept as a cache after it
@@ -20938,6 +20942,10 @@ int main(int argc, char** argv) {
                                      "not kept after their reply); reading this prompt from token 0\n", n_checks,
                              n_checks == 1 ? "" : "s", n_parked, n_parked == 1 ? "" : "s", n_slots,
                              n_slots == 1 ? "" : "s", n_running, n_running == 1 ? "" : "s");
+                // (v0.2.17: the line above stays upstream's to the byte - the server's ConvCacheLog.CLEARED matches it in
+                // full (a73ef2419) - so --chat-cache's count is its own line)
+                std::fprintf(stderr, "strata serve: after non-finite logits (#879): --chat-cache too, %zu chat-cache "
+                                     "conversation%s dropped\n", n_chat, n_chat == 1 ? "" : "s");
             }
             int64_t resume = 0;
             bool from_live = false;

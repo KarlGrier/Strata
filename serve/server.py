@@ -4097,6 +4097,7 @@ class Service:
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
         self.anthropic_think_unasked = True               # #278: "anthropic_thinking": "on_request" -> False
         self.tool_call_recovery = True                    # default on (0.2.8): tool calls in forms next to the template's; config "tool_call_recovery": false turns it off
+        self.undeclared_tool_calls = False                # config "undeclared_tool_calls": "call" (Karl 11-14; OutputParser.undeclared_calls)
         self.images = None                                # serve/images.py's ImageGen when the config has "images"
         self.restore_after_load = None                    # a session file an image job saved before it unloaded
         self.web = None                                  # serve/websearch.py's settings when "web_search" is configured
@@ -4868,6 +4869,8 @@ class Service:
             ("strata:drafts_accepted_total", "counter", "Speculative draft tokens accepted", t["drafts_accepted"]),
             ("strata:tool_calls_unread_total", "counter", "<tool_call> blocks returned as text (an undeclared name or a form the template does not use)",
              t.get("tool_calls_unread", 0)),
+            *([("strata:tool_calls_undeclared_total", "counter", "Calls of a tool the request did not declare sent as calls (config undeclared_tool_calls)",
+                t.get("tool_calls_undeclared", 0))] if self.undeclared_tool_calls else []),
             ("strata:tool_args_repaired_total", "counter", "Tool call arguments (a JSON array or object) that were damaged and read as written",
              t.get("tool_args_repaired", 0)),
             ("strata:model_loaded", "gauge", "1 while the model is loaded", int(self.loaded())),
@@ -5284,21 +5287,22 @@ class Service:
         return now
 
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None,
-            declared_only=False) -> Iterator[tuple[str, object]]:
+            declared_only=False, undeclared_ok=True) -> Iterator[tuple[str, object]]:
         """The request's events (see _run); with "prevent_sleep" in the config, the PC stays awake while it runs or waits."""
         ka = self.keep_awake
         if ka is not None:
             ka.acquire()
         try:
-            yield from self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only)
+            yield from self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, undeclared_ok)
         finally:
             if ka is not None:
                 ka.release()
 
     def _run(self, ids, thinking, tools, max_new, sampling, cancel, force=None,
-             declared_only=False) -> Iterator[tuple[str, object]]:
+             declared_only=False, undeclared_ok=True) -> Iterator[tuple[str, object]]:
         """Yields ("event", Event) as text arrives, then ("done", {"finish": .., "completion_tokens": ..}).
-        `force` (forced_call): the opening of the call the reply must make - see prepare()."""
+        `force` (forced_call): the opening of the call the reply must make - see prepare().  `undeclared_ok`: False
+        where the server runs the tools itself (run_with_mcp), so the config's "undeclared_tool_calls" stays off."""
         # the model card's sampling for this thinking state, then the config's block, then the Chat settings shared with
         # apps; the request's own fields win over all of them
         defaults = {**model_card_sampling(self.model_arch, thinking), **self.sampling_defaults, **self.shared}
@@ -5342,6 +5346,11 @@ class Service:
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
         stop_list = stop_strings(sampling)
         stops = StopMatcher(stop_list) if stop_list else None
+        # Karl 2026-11-14: "undeclared_tool_calls": "call" - only for a request that declared tools of its own (the
+        # client answers the call), with no forced tool_choice (a forced call must be one of its tools) and no stop
+        # strings (what the parser holds would reach the stop check late), on the template's own parser (not DSML)
+        parser.undeclared_calls = bool(self.undeclared_tool_calls and tools and not force and undeclared_ok
+                                       and not stop_list and type(parser) is OutputParser)
 
         def cut(evs):
             """The events with the answer's text cut at a stop string (OpenAI stop, Anthropic stop_sequences)."""
@@ -5823,9 +5832,13 @@ class Service:
             finish = "timeout"
             with self.status_lock:
                 self.queue_timeouts += 1
+            for ev in cut(parser.abort() if parser.undeclared_calls else []):   # undeclared_tool_calls: see abort()
+                yield "event", ev
             raise
         except Exception:
             finish = "error"
+            for ev in cut(parser.abort() if parser.undeclared_calls else []):   # undeclared_tool_calls: see abort()
+                yield "event", ev
             raise
         finally:
             with self.status_lock:
@@ -5862,6 +5875,13 @@ class Service:
                 self.totals["tool_calls_unread"] = self.totals.get("tool_calls_unread", 0) + parser.unread
             # #3796: the same names for the client (a machine-readable marker next to the text, which stays as the model wrote it)
             rejected = [{"name": nm, "reason": "undeclared"} for nm in named or []]
+        if getattr(parser, "undeclared", 0):
+            print(f"[strata] {parser.undeclared} call(s) of a tool the request did not declare went out as call(s), "
+                  f"the name as the model wrote it: {', '.join(parser.undeclared_names)} (config "
+                  "\"undeclared_tool_calls\": \"call\": the client answers it as an unknown tool, the model tries again)",
+                  flush=True)
+            with self.status_lock:
+                self.totals["tool_calls_undeclared"] = self.totals.get("tool_calls_undeclared", 0) + parser.undeclared
         if stops is not None and stops.hit is None and stops.held:
             yield "event", Event("content", stops.flush())     # the held tail was not a stop string after all
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
@@ -5994,7 +6014,7 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
     messages = list(messages)
     while True:
         text, reasoning, calls, own_calls = [], [], [], 0
-        for kind, x in svc.run(ids, thinking, tools, max_new, sampling, cancel, declared_only=True):
+        for kind, x in svc.run(ids, thinking, tools, max_new, sampling, cancel, declared_only=True, undeclared_ok=False):
             if kind == "done":
                 done = x
                 continue
@@ -8769,6 +8789,17 @@ def tool_call_recovery_setting(cfg: dict) -> bool:
     return recovery
 
 
+def undeclared_tool_calls_setting(cfg: dict) -> bool:
+    """Karl 2026-11-14, the config's "undeclared_tool_calls": "text" (the default, as upstream: a call for a tool the
+    request did not declare goes back as text and the turn ends) or "call" (one written in exactly the template's form
+    goes out as a call, its name as the model wrote it, so the client answers "unknown tool" and the model tries
+    again; see OutputParser.undeclared_calls).  Anything else stops the start."""
+    value = cfg.get("undeclared_tool_calls", "text")
+    if value not in ("text", "call"):
+        raise SystemExit(f"[strata] config \"undeclared_tool_calls\" must be \"text\" or \"call\", not {value!r}")
+    return value == "call"
+
+
 def main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> int:
     try:                                               # files made by a run as administrator still belong to the user
         from strata_control import private_files as _pf
@@ -9243,6 +9274,10 @@ def main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> in
         raise SystemExit(f"[strata] config anthropic_thinking must be \"model\" or \"on_request\", not {mode!r}")
     svc.anthropic_think_unasked = mode == "model"
     svc.tool_call_recovery = tool_call_recovery_setting(cfg)
+    svc.undeclared_tool_calls = undeclared_tool_calls_setting(cfg)
+    if svc.undeclared_tool_calls:
+        print("[strata] a call in the template's form for a tool the request did not declare goes out as a call, its "
+              "name as the model wrote it (config \"undeclared_tool_calls\": \"call\")", flush=True)
     etu = cfg.get("env_to_user", False)                # opt-in: see frontend._env_to_user
     if not isinstance(etu, bool):
         raise SystemExit(f"[strata] config \"env_to_user\" must be true or false, not {etu!r}")

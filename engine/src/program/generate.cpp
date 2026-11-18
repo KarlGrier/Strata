@@ -14329,6 +14329,9 @@ int main(int argc, char** argv) {
         std::vector<int32_t> live;
         std::vector<ImgKey> live_imgs, req_imgs;
         bool live_ok = false;
+        // keep=1 (local, 2026-10-21): the live session of a ckpt=0 request, kept only for the server's own continuation
+        // of it (see req_keep); the next request that does not extend it drops it
+        bool live_transient = false;
         // #879: a window met non-finite logits: the next request drops every cached state first and reads from token 0
         bool nan_flush = false;
         // #3465: the non-finite logits came in a window that reads the PROMPT's tail (the last few tokens, read through
@@ -19605,6 +19608,7 @@ int main(int argc, char** argv) {
                     loop_key_cached = image.loop_key;
 #endif
                     live_ok = true;
+                    live_transient = false;   // keep=1: a restored session is a whole conversation again
                     if (nan_flush) {   // #879: the file replaced the poisoned session; the parked ones go (no slots here)
                         nan_flush = false;
                         const size_t n_parked = conversations.clear() + spill_clear() + chat_parked.size();   // (the SSD tier's and the writer's too; --chat-cache's too)
@@ -19674,6 +19678,13 @@ int main(int argc, char** argv) {
             // verify window starts (the session holds n - 1 tokens, exactly what a next turn that continues it needs), and
             // stop: no token is made.  A SAVE after it is the hand-over to another engine (docs/SPLIT_SERVE.md).
             bool req_prefill_only = false;
+            // keep=1 (local, 2026-10-21): with ckpt=0, still keep this request's live session for the server's own
+            // continuation of it - a reasoning budget / answer_room closes the thinking in a second pass whose prompt is
+            // this one plus what was generated plus the wrap-up (upstream's hold, GEN hold=N:ID, ends the first pass at
+            // exactly that point).  No checkpoint is taken and it is never parked: the next request either extends it
+            // (the continuation) or drops it at its start.  Without it every such continuation of a one-shot call
+            // re-read the prompt and the whole thinking (8080, phase 4: 31 of 32, ~11 s each).
+            int req_keep = 0;
             std::string req_owner, req_chat_drop;   // the conversation cache's owner tag / drop (see live_owner)
             // pin=N: the first N prompt tokens are a shared read-only prefix (a long document that many short queries
             // follow).  The prompt is read in two parts at N, the checkpoint there is PINNED (retention never evicts it,
@@ -19721,6 +19732,7 @@ int main(int argc, char** argv) {
 #endif
                     else if (key == "ckpt") req_ckpt = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "prefill") req_prefill_only = std::atoi(tok.c_str() + eq + 1) != 0;
+                    else if (key == "keep") req_keep = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "owner") req_owner = tok.substr(eq + 1);
                     else if (key == "chat_drop") req_chat_drop = tok.substr(eq + 1);
                     else if (key == "pin") req_pin = std::max<long long>(0, std::atoll(tok.c_str() + eq + 1));
@@ -20145,6 +20157,15 @@ int main(int argc, char** argv) {
                 // full (a73ef2419) - so --chat-cache's count is its own line)
                 std::fprintf(stderr, "strata serve: after non-finite logits (#879): --chat-cache too, %zu chat-cache "
                                      "conversation%s dropped\n", n_chat, n_chat == 1 ? "" : "s");
+            }
+            // keep=1: a kept one-shot session is for its own continuation only - any other request drops it here (never
+            // parked, no checkpoint), as ckpt=0 always did
+            if (live_transient) {
+                live_transient = false;
+                if (live_ok && !starts_with(live, live_imgs)) {
+                    live_ok = false;
+                    std::fprintf(stderr, "strata serve: the kept one-shot session (keep=1) was not continued: dropped\n");
+                }
             }
             int64_t resume = 0;
             bool from_live = false;
@@ -24450,7 +24471,8 @@ int main(int argc, char** argv) {
                 // (the checkpoints taken while reading it are still good)
                 live.swap(consumed);
                 live_imgs = imgs_below(req_imgs, (int64_t) live.size());
-                live_ok = o.prompt_cache > 0 && req_ckpt;   // ckpt=0: nothing to continue or park (#830)
+                live_ok = o.prompt_cache > 0 && (req_ckpt || req_keep);   // ckpt=0: nothing to continue or park (#830)
+                live_transient = live_ok && !req_ckpt;   // keep=1: only for the server's continuation of it
                 if (nf_hit) live_ok = false;   // #879 (the next request's start drops the rest)
             } else if (!nf_hit && pp_exact && pp_reached > 0 && o.prompt_cache > 0 && req_ckpt &&
                        pp_reached <= (int64_t) cur.size()) {

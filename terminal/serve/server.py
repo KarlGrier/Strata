@@ -1322,6 +1322,11 @@ class StrataEngine:
         # extends: no conversation checkpoint for it (#830).  It still reuses a cached prefix.  Absent = as before.
         if sampling.get("strata_checkpoint") is False:
             keys += " ckpt=0"
+            # (local, 2026-10-21) set by the server itself on a reasoning-budget request: the engine keeps this pass's
+            # session for the server's own next pass (the wrap-up and answer) - no checkpoint, never parked, dropped by
+            # any other request.  Not a client field: a request's own copy is dropped before its first pass.
+            if sampling.get("_strata_keep_live") is True:
+                keys += " keep=1"
         # (local, 2026-10-19) "strata_owner": "research" tags what this request leaves in the conversation cache;
         # "strata_chat_drop": "research" drops every parked conversation with that tag before the request (a research
         # run's report stage; deep-research's proxy sends both).  A short word only; anything else is not sent.
@@ -5300,6 +5305,8 @@ class Service:
         if defaults:                   # the request's own fields win (explicit 0 stays greedy)
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
             sampling = {**defaults, **req_values}
+        if sampling and "_strata_keep_live" in sampling:   # (local) the server's own field (keep=1), never a client's
+            sampling = {k: v for k, v in sampling.items() if k != "_strata_keep_live"}
         # #123: read after the merge, so a budget shared through POST /settings is seen like the other keys
         budget = self.reasoning_budget(sampling) if thinking else None
         if thinking and not budget and self.answer_room and max_new and max_new >= ANSWER_ROOM_MIN_CAP:
@@ -5476,6 +5483,10 @@ class Service:
                         rate.clear()                    # the previous request's samples must not leak into this one
                     before = getattr(self.engine, "last", None)
                     last_print = time.time()
+                    # (local, 2026-10-21) a one-shot call (ckpt=0) under a thinking budget keeps each pass's session for the
+                    # next (keep=1): upstream's hold ends the first pass where the wrap-up goes on, and without keep=1 the
+                    # engine drops a ckpt=0 session, so the wrap-up re-read the whole thinking
+                    keep_live = bool(budget) and (sampling or {}).get("strata_checkpoint") is False
                     prompt, thought = ids, 0            # thought: the reasoning tokens so far (the budget's count)
                     # the engine stops at the budget itself (HOLD_KEY), when it can and </think> is one token: a --batch engine
                     # only when its slots say they hold too (READY holdb)
@@ -5498,6 +5509,8 @@ class Service:
                             pass_sampling = {k: v for k, v in sampling.items() if k != HOLD_KEY}
                         else:
                             pass_sampling = sampling   # no hold: the engine gets the caller's own sampler object, as before P2
+                        if keep_live:   # (local) on a copy, so the caller's dict never carries it
+                            pass_sampling = {**(pass_sampling or {}), "_strata_keep_live": True}
                         gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt = None

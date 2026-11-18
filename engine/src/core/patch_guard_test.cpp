@@ -5,8 +5,11 @@
 //
 // 1. the real header: every guard passes (0 off) - this is today's pack;
 // 2. one synthetic mismatch per guard (the facts of 1 with one value changed): that guard, and only that guard, turns
-//    its patch off (its switch is then the off value).  (round 14: 6 guards - pr245 and ple_prefetch went with their patches)
+//    its patch off (its switch is then the off value).  (round 14: pr245 and ple_prefetch went with their patches; round
+//    15: mmvq_il went with B.3 - 5 guards on the r25 port before draft_cum)
 #include "strata/core/patch_guard.hpp"
+#include "strata/core/geometry.hpp"
+#include "strata/kernels/fused_gr.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 
 #include <cstdio>
@@ -20,7 +23,7 @@ using strata::core::ModelFacts;
 
 namespace {
 const char* kSwitches[] = {"STRATA_SPEC_EXACT", "STRATA_SIDE_MIXER", "STRATA_ROUTER_Q8K",
-                           "STRATA_QSA_SPLIT_ATTN", "STRATA_MMVQ_IL", "STRATA_GR_FORK"};
+                           "STRATA_QSA_SPLIT_ATTN", "STRATA_GR_FORK"};
 
 void reset() {
     for (const char* s : kSwitches) setenv(s, "1", 1);
@@ -64,8 +67,11 @@ int main(int argc, char** argv) {
     int fail = 0;
     reset();
     const int off0 = strata::core::run_patch_guards(real);
-    std::printf("real header: %d off%s\n", off0, off0 ? "  FAIL" : "");
-    fail += off0 != 0;
+    // (v0.2.13 port: at a shape the fork read is not built for, STRATA_GR_FORK is the one switch the real header turns off)
+    const int want0 = strata::kernels::fused_gr_fork_built() ? 0 : 1;
+    const bool ok0 = off0 == want0 && (want0 == 0 || offs() == "STRATA_GR_FORK");
+    std::printf("real header: %d off (want %d)%s\n", off0, want0, ok0 ? "" : "  FAIL");
+    fail += !ok0;
 
     struct Case {
         const char* what;
@@ -78,13 +84,14 @@ int main(int argc, char** argv) {
         {"no QSA indexer layers", [](ModelFacts& m) { m.qsa = false; }, "STRATA_SIDE_MIXER"},
         {"full attention every 6 layers", [](ModelFacts& m) { m.full_attention_interval = 6; }, "STRATA_SIDE_MIXER"},
         {"head size 128", [](ModelFacts& m) { m.key_length = 128; }, "STRATA_QSA_SPLIT_ATTN"},
-        {"16 query heads per KV head", [](ModelFacts& m) { m.head_count = 32; }, "STRATA_QSA_SPLIT_ATTN"},
-        {"a dense row of 2000 values in Q6_K", [](ModelFacts& m) { m.bad_dense = {"blk.0.attn_qkv.weight"}; },
-         "STRATA_MMVQ_IL"},
-        {"low rank 256", [](ModelFacts& m) { m.hc_lr = 256; }, "STRATA_GR_FORK"},
+        // (v0.2.13 port, F9: offsets from the compiled shape, so a case never equals it; Flash-Next: 32 heads, low rank 256)
+        {"4 more query heads per KV head", [](ModelFacts& m) {
+             const auto& G = strata::core::kCompiledGeometry;
+             m.head_count = m.head_count_kv * (G.n_head / G.n_head_kv + 4); }, "STRATA_QSA_SPLIT_ATTN"},
+        {"low rank 64 below the compiled", [](ModelFacts& m) { m.hc_lr = strata::core::kCompiledGeometry.hc_lr - 64; }, "STRATA_GR_FORK"},
         // a hidden size change hits every guard that depends on it: B.1 (compiled 2560), A.2 only when not a multiple
         // of 256
-        {"n_embd 3072", [](ModelFacts& m) { m.n_embd = 3072; }, "STRATA_GR_FORK"},
+        {"n_embd 512 above the compiled", [](ModelFacts& m) { m.n_embd = strata::core::kCompiledGeometry.n_embd + 512; }, "STRATA_GR_FORK"},
         {"n_embd 2600 (not a multiple of 256)", [](ModelFacts& m) { m.n_embd = 2600; }, "STRATA_ROUTER_Q8K"},
     };
     for (const Case& c : cases) {
@@ -102,8 +109,8 @@ int main(int argc, char** argv) {
     setenv("STRATA_GUARD_FORCE", "all", 1);
     const int all = strata::core::run_patch_guards(real);
     unsetenv("STRATA_GUARD_FORCE");
-    std::printf("STRATA_GUARD_FORCE=all: %d off%s\n", all, all == 6 ? "" : "  FAIL");
-    fail += all != 6;
+    std::printf("STRATA_GUARD_FORCE=all: %d off%s\n", all, all == 5 ? "" : "  FAIL");
+    fail += all != 5;
     std::printf("patch_guard_test: %d failures\n", fail);
     return fail ? 1 : 0;
 }

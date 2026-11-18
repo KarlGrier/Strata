@@ -6,7 +6,7 @@
 // 1. the real header: every guard passes (0 off) - this is today's pack;
 // 2. one synthetic mismatch per guard (the facts of 1 with one value changed): that guard, and only that guard, turns
 //    its patch off (its switch is then the off value).  (round 14: pr245 and ple_prefetch went with their patches; round
-//    15: mmvq_il went with B.3 - 5 guards on the r25 port before draft_cum)
+//    15: mmvq_il went with B.3; r22 / r25 port: draft_cum - 6 guards)
 #include "strata/core/patch_guard.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/kernels/fused_gr.hpp"
@@ -23,7 +23,7 @@ using strata::core::ModelFacts;
 
 namespace {
 const char* kSwitches[] = {"STRATA_SPEC_EXACT", "STRATA_SIDE_MIXER", "STRATA_ROUTER_Q8K",
-                           "STRATA_QSA_SPLIT_ATTN", "STRATA_GR_FORK"};
+                           "STRATA_QSA_SPLIT_ATTN", "STRATA_GR_FORK", "STRATA_DRAFT_CUM"};
 
 void reset() {
     for (const char* s : kSwitches) setenv(s, "1", 1);
@@ -93,6 +93,9 @@ int main(int argc, char** argv) {
         // of 256
         {"n_embd 512 above the compiled", [](ModelFacts& m) { m.n_embd = strata::core::kCompiledGeometry.n_embd + 512; }, "STRATA_GR_FORK"},
         {"n_embd 2600 (not a multiple of 256)", [](ModelFacts& m) { m.n_embd = 2600; }, "STRATA_ROUTER_Q8K"},
+        // the cumulative draft length's table is the qwen4exp drafter's
+        {"architecture qwen35moe", [](ModelFacts& m) { m.arch = "qwen35moe"; }, "STRATA_DRAFT_CUM"},
+        {"an empty draft vocabulary", [](ModelFacts& m) { m.draft_vocab = 0; }, "STRATA_DRAFT_CUM"},
     };
     for (const Case& c : cases) {
         ModelFacts m = real;
@@ -109,8 +112,8 @@ int main(int argc, char** argv) {
     setenv("STRATA_GUARD_FORCE", "all", 1);
     const int all = strata::core::run_patch_guards(real);
     unsetenv("STRATA_GUARD_FORCE");
-    std::printf("STRATA_GUARD_FORCE=all: %d off%s\n", all, all == 5 ? "" : "  FAIL");
-    fail += all != 5;
+    std::printf("STRATA_GUARD_FORCE=all: %d off%s\n", all, all == 6 ? "" : "  FAIL");
+    fail += all != 6;
     std::printf("patch_guard_test: %d failures\n", fail);
     return fail ? 1 : 0;
 }

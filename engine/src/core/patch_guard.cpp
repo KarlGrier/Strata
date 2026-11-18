@@ -164,6 +164,20 @@ int run_patch_guards(const ModelFacts& f) {
              return "";
          },
          [] { setenv_off("STRATA_QSA_SPLIT_ATTN", "0"); }},
+        // STRATA_DRAFT_CUM (spec/draft_cum.hpp): it sizes windows from the MTP drafter's per-draft raw probabilities
+        // with Basalt's acceptance table and pack-factor range, both measured on Qwen3.8-Flash-Next's drafter
+        // (qwen4exp).  Another family's drafter is not what the table describes, and an empty draft vocabulary gives no
+        // probabilities to read: the switch goes off, and the cost gate / --spec-min-p size the windows as without it.
+        // (Without --mtp the switch has nothing to size; the check still runs.)  (r25 port: split out of 8331f04f7)
+        {"draft_cum", "the cumulative, per-request adaptive draft length (Basalt's table)", "STRATA_DRAFT_CUM=0",
+         [](const ModelFacts& m) -> std::string {
+             if (m.arch != "qwen4exp")
+                 return "architecture " + (m.arch.empty() ? std::string("?") : m.arch) +
+                        "; its acceptance table was measured on the qwen4exp (Qwen3.8-Flash-Next) drafter";
+             if (m.draft_vocab == 0) return "the drafter's draft_vocab.bin is empty";
+             return "";
+         },
+         [] { setenv_off("STRATA_DRAFT_CUM", "0"); }},
         {"gr_fork", "B.1: fork Eddoursul's hyper-connection read", "STRATA_GR_FORK=0",
          [gr_n, gr_hc, gr_lr](const ModelFacts& m) -> std::string {
              if (!strata::kernels::fused_gr_fork_built())   // v0.2.13 port (Karl 11-09): Flash-Next's shape only

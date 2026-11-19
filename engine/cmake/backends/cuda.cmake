@@ -231,6 +231,11 @@ macro(strata_cuda_prompt_tests)
       set_tests_properties(prefill_fused_iq_test_f16 PROPERTIES ENVIRONMENT "STRATA_PF_FUSED_F16=1" SKIP_RETURN_CODE 77 TIMEOUT 600)
       add_test(NAME prefill_fused_iq_test_ws COMMAND prefill_fused_iq_test)
       set_tests_properties(prefill_fused_iq_test_ws PROPERTIES ENVIRONMENT "STRATA_PF_FUSED_WS=1" SKIP_RETURN_CODE 77 TIMEOUT 600)
+      # r22: STRATA_PREFILL_V2's kernels (IQ3_XXS gate/up, IQ4_NL down; adapted from Basalt, MIT) against the reference
+      # and the current fused kernels, at chosen rows per expert - the same program, its pairs v2 takes (exit 77 without
+      # a CUDA device, or where v2 does not run); `prefill_fused_iq_test --v2` without --no-timing also times them
+      add_test(NAME prefill_fused_v2_test COMMAND prefill_fused_iq_test --v2 --no-timing)
+      set_tests_properties(prefill_fused_v2_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
       # the opt-in STRATA_PF_FUSED_Q50=1 (phase 4 step 1): UD-IQ4_XS v31's Q5_0 down layers on the native kernels, against the reference
       # (this build has no Q5_0 MMQ), with the tails and tile boundaries the test adds for every Q5_0 pair (77 below sm_80)
       add_test(NAME prefill_fused_iq_test_q50 COMMAND prefill_fused_iq_test "--only=Q5_0" --no-timing)

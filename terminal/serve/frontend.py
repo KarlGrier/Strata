@@ -15,6 +15,7 @@ and the formats change often; the engine boundary is token ids in, text deltas o
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import logging
@@ -1484,6 +1485,118 @@ def function_end(text: str) -> int:
             return -1
 
 
+UNDECLARED_NAME_MAX = 128      # a longer name is not taken for a tool's (undeclared_tool_calls)
+# v0.2.16: with recover, #5409 reads `<function=tools>` (and functions, default_api: _PREFIX_BARE) as the one declared tool
+# that takes the call's parameters - a prefix, not a tool's name - and feed()'s _prefixed may hold such a block back again
+# while it is held: they are not names of undeclared tools here
+_BARE_PREFIXES = ("tools", "functions", "default_api")
+
+
+def _strict_name(name: str, partial: bool) -> bool:
+    """A tool or parameter name in strict_call_end's form: printable, no whitespace or angle bracket, 1 to
+    UNDECLARED_NAME_MAX characters (`partial`: still arriving, so it may be empty yet)."""
+    if len(name) > UNDECLARED_NAME_MAX or (not name and not partial):
+        return False
+    return name.isprintable() and not any(c.isspace() or c in "<>" for c in name)
+
+
+def strict_call_end(text: str, final: bool = False) -> int:
+    """Karl 2026-11-14 (the config's "undeclared_tool_calls"): `text`, what follows a `<tool_call>`, as exactly the
+    chat template's form of ONE call: whitespace, `<function=NAME>`, then nothing but `<parameter=P>VALUE</parameter>`
+    blocks with whitespace around them, `</function>`, whitespace, `</tool_call>` (NAME and P: _strict_name).  A value
+    ends where param_end says, as parse_tool_call reads a string parameter (the same name again is part of the value,
+    #4078; a closing sequence is looked past as #4701 does); one whose `</function>` was left out (#4427), and a
+    parameter name param_name would drop (null, none, a tag's name), are not this form.  `final`: the output has ended.
+    -> the end of the block (just past `</tool_call>`); -1: it may still become one, or the answer may still change
+    (_close_unsettled); -2: it is not that form."""
+    return strict_walk(text, final=final)[0]
+
+
+# #4701's closing sequence after a value's `</parameter>` (the start of _close_verdict's look past it)
+_CLOSE_SEQ = re.compile(r"(?:</function>)?\s*</tool_call>")
+
+
+def _close_unsettled(value: str, end: int) -> bool:
+    """v0.2.16 (#4701): param_end's end `end` of `value` (the text from a value's start) may still move as more text
+    comes.  Its look past a closing sequence after a `</parameter>` (up to and at `end`; not one inside a call the value
+    quotes) changes when a `<tool_call>` comes after it: "continue" (a closing tag further on) and the end after
+    CLOSE_LOOKAHEAD_CHARS both become "end" there, and that end becomes "continue" when a closing tag comes.  So it is
+    settled only once a `<tool_call>` follows the sequence, or the output has ended.
+    v0.2.17 (#5883): a `</parameter>` and `</function>` followed by text that is no `</tool_call>` (a file's next element)
+    is held, then ends the value at CLOSE_LOOKAHEAD_CHARS, and goes on when a closing tag follows later - the same turn of
+    the answer: settled only once a `<tool_call>` or a `<function=` starts that text (_close_verdict's "end"), or the end."""
+    at = value.find(PARAM_END)
+    while 0 <= at <= end:
+        if len(_QUOTED_OPEN.findall(value, 0, at)) <= value.count(FUNC_END, 0, at):
+            after = value[at + len(PARAM_END):].lstrip()
+            m = _CLOSE_SEQ.match(after)
+            if m and CALL_START not in after[m.end():]:
+                return True
+            if not m and after.startswith(FUNC_END) and not after[len(FUNC_END):].lstrip().startswith((CALL_START, FUNC_START)):
+                return True
+        at = value.find(PARAM_END, at + 1)
+    return False
+
+
+def strict_walk(text: str, pos: int = 0, final: bool = False) -> tuple[int, int, bool]:
+    """strict_call_end's walk, resumable: (its answer, where a later walk of the same text with more at its end may start
+    - past the opener and every parameter whose end is settled - and whether it waits inside a value or on an end that
+    is not settled, which only a new `<` or `>` can change).  `pos`: such a start from an earlier walk (0: the
+    beginning)."""
+    if pos == 0:
+        s = text.lstrip()
+        pos = len(text) - len(s)
+        if not s.startswith(FUNC_START):
+            return (-1 if FUNC_START.startswith(s) else -2), 0, False
+        pos += len(FUNC_START)
+        gt = text.find(">", pos)
+        if not _strict_name(text[pos:gt if gt >= 0 else len(text)], gt < 0):
+            return -2, 0, False
+        if gt < 0:
+            return -1, 0, False
+        pos = gt + 1
+    unsettled = None                             # the first parameter whose end may still move (#4701): walks start there
+
+    def answer(found: int, item: int, waits: bool) -> tuple[int, int, bool]:
+        if unsettled is None:
+            return found, item, waits
+        return -1, unsettled, True               # whatever it is, it waits for that end to settle
+    while True:
+        item = pos                               # the item not yet complete starts here
+        rest = text[pos:]
+        s = rest.lstrip()
+        pos += len(rest) - len(s)
+        if s.startswith(PARAM_START):
+            at = pos + len(PARAM_START)
+            gt = text.find(">", at)
+            pname = text[at:gt if gt >= 0 else len(text)]
+            if not _strict_name(pname, gt < 0) or (gt >= 0 and param_name(pname) != pname):
+                return answer(-2, item, False)
+            if gt < 0:
+                return answer(-1, item, False)
+            end = param_end(text[gt + 1:], final, name=pname, allow_reopen=True)
+            if end < 0:                          # -1: not closed yet; -2: a close whose follower is still arriving
+                return answer(-1, item, True)
+            if not final and unsettled is None and _close_unsettled(text[gt + 1:], end):
+                unsettled = item
+            # v0.2.17 (#5756): close_len, as call_end and parse_tool_call step past a value - after a nested pair whose own
+            # closer the model left out no closer stands (0)
+            pos = gt + 1 + end + close_len(text[gt + 1:], end)
+            if text[pos:].lstrip().startswith(CALL_END):
+                return answer(-2, item, False)
+        elif s.startswith(FUNC_END):
+            pos += len(FUNC_END)
+            rest = text[pos:]
+            s = rest.lstrip()
+            if s.startswith(CALL_END):
+                return answer(pos + len(rest) - len(s) + len(CALL_END), item, False)
+            return answer(-1 if CALL_END.startswith(s) else -2, item, False)
+        elif PARAM_START.startswith(s) or FUNC_END.startswith(s):
+            return answer(-1, item, False)       # nothing yet, or a tag still arriving
+        else:
+            return answer(-2, item, False)
+
+
 _JSON_FENCE = re.compile(r"```[ \t]*(?:json)?[ \t]*\r?\n\s*", re.I)
 
 
@@ -1902,6 +2015,40 @@ class OutputParser:
                         if len(names) == 1 and alias not in self.schemas}
         self.unread = 0              # #3441: `<tool_call>` blocks that opened like a call and were returned as text
         self.unread_names: list[str] = []   # the names (first few) of those that named a tool the request did not declare
+        # (local) Karl 2026-11-14, the config's "undeclared_tool_calls": "call" (the server sets this; off by default;
+        # not #4622's reading of the same key, which takes an undeclared name as a deferred tool's): a `<tool_call>` in
+        # the answer for a tool the request did not declare, written in exactly the template's form (strict_call_end),
+        # goes out as a call with its name as the model wrote it - no alias, no repair (the text is v0.2.16's feed() read,
+        # _prefixed included, as for any call) - so the client answers "unknown tool" and the model tries again, where
+        # text ended the turn.  It is held whole (never streamed) until it is complete; from it on every event waits for
+        # the turn's end, and only a turn that ends on a stop sends it as a call.  A turn cut, cancelled or failed after
+        # it is read again from the parser as it was before the block,
+        # without the switch (usnap, then the deltas from usnap_at in udeltas), so the client gets exactly the text and
+        # the counts it got before.  Values stay the strings the model wrote (an unknown tool has no schema to read them
+        # by).  Anything else (another form, a quote in code, a name with a space) stays text exactly as before.
+        self.undeclared_calls = False
+        self.undeclared = 0          # such calls sent as calls ...
+        self.undeclared_names: list[str] = []   # ... and their names (the first few)
+        self.uq: list[Event] | None = None      # the events from the first such call on, until finish()
+        self.uheld = False           # such a call is held (from _ucall_take on; uq starts after the delta)
+        self.usnap: OutputParser | None = None  # the parser just before that call's block (see above) ...
+        self.usnap_at = 0            # ... and how many of the model's deltas it had read (all, up to the one being read)
+        self.udeltas: list[str] = []  # the model's text this turn, in the deltas it came in (only with the switch)
+        # text read again (_reread), a stack (the last item first) of ("parsed", text): text feed() already took, parsed
+        # again; ("hold", text): the tail feed()'s _prefixed held then; ("raw", delta): a delta as it came, through feed()
+        self.uwork: list[tuple[str, str]] = []
+        self.uat = 0                 # state "ucall": where its `<tool_call>` starts in self.buf
+        self.upos = 0                # ... where its walk goes on (strict_walk) ...
+        self.uinvalue = False        # ... whether it waits inside a value or on an end not settled (a new `<` / `>`) ...
+        self.uchecked = 0            # ... how much of self.buf was looked at for those characters ...
+        # ... and what a block that is not one is read again from (see _reread): its text after the `<tool_call>` as it
+        # stood when it was held, the tail _prefixed held then, and the deltas since, as they came.  (self.buf holds
+        # them through _prefixed, as a declared call's body; v0.2.16's #5276/#5409 look back 256 characters there, into
+        # text the parser without the switch had already sent, so that is not what it is read again from)
+        self.uentry = ""
+        self.uheld0 = ""
+        self.uraw: list[str] = []
+        self.finishing = False
         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
         # soon as the name is known, then "tool_args" pieces of its JSON arguments (string parameters character by
         # character; other types whole, once complete) - before the final "tool_call".  Without it, a client sees
@@ -1938,8 +2085,9 @@ class OutputParser:
     @property
     def clean(self) -> bool:
         """Nothing is held back: a clean point to stop the thinking at (a parser that rewrites the model's text also counts
-        what it holds; #4686: so does a call body moved out of the buffer while it streams)."""
-        return not self.buf and not self._held and not self._scan_parts
+        what it holds; #4686: so does a call body moved out of the buffer while it streams; (local) so do the events held
+        after an undeclared call, undeclared_tool_calls)."""
+        return not self.buf and not self._held and not self._scan_parts and self.uq is None
 
     def _ok_at(self, p: int) -> bool:
         """self.buf[p] would open a call: at the start of a line, outside a code fence and inline code."""
@@ -2254,6 +2402,151 @@ class OutputParser:
                 if raw:
                     out.append(Event("reasoning", self._track(raw)))
         self.pending = []
+        return out
+
+    def _ucall_take(self, end: int) -> list[Event]:
+        """State "ucall" decided (strict_call_end's `end` for the text after its `<tool_call>`; -2: it is not a call in
+        the template's form).  A call: a private "_undeclared" event (its raw text, the call), settled at finish(); the
+        text after it is read on.  Not one: the `<tool_call>` and the newlines before it are the text they are and the
+        rest is read again as it came (_reread), as without undeclared_tool_calls; the name is counted in unread like
+        any refused call.  The values of a call are the strings the model wrote (every parameter read as a string: no
+        number or JSON is made of them)."""
+        start = self.uat + len(CALL_START)
+        call = None
+        if end >= 0:
+            body = self.buf[start:start + end - len(CALL_END)]
+            strings = {"parameters": {"properties": {p: {"type": "string"}
+                                                     for p in re.findall(r"<parameter=([^<>\s]+)>", body)}}}
+            try:
+                call = parse_tool_call(body, strings, self.notes)     # recover off: the template's form, no repair
+            except ValueError:
+                call = None
+        if call is None:
+            if not self.uheld:
+                self.usnap = None            # nothing is held: this text is what the parser without the switch sends
+            s = self.buf[start:].lstrip()
+            self.unread += 1
+            if len(self.unread_names) < 5:
+                self.unread_names.append(s[len(FUNC_START):s.find(">")].strip()[:80])
+            out = [Event("content", self._track(self.buf[:start]))]
+            work = [("parsed", self.uentry)]
+            if self.uraw:
+                work += [("hold", self.uheld0)] + [("raw", d) for d in self.uraw]
+            self.uwork.extend(reversed(work))           # before what was waiting already
+            self.buf, self.state, self.uentry, self.uraw = "", "content", "", []
+            return out
+        raw = self.buf[:start + end]
+        self.buf = self.buf[start + end:]
+        self.state, self.lead = "content", True
+        self.uheld = True
+        self.uentry, self.uraw = "", []
+        return [Event("_undeclared", raw, call=call)]
+
+    def _take(self, delta: str) -> list[Event]:
+        """One delta of the model's text with undeclared_tool_calls: feed()'s own steps; while a block is held ("ucall")
+        the delta is also kept as it came (uheld0, uraw)."""
+        if self.state == "ucall":
+            if not self.uraw:
+                self.uheld0 = self._held     # the tail _prefixed held when the block was held: before its first delta
+            self.uraw.append(delta)
+        if self._held:
+            delta, self._held = self._held + delta, ""
+        self.buf += delta
+        if self.schemas and delta:
+            self._held = self._prefixed(len(delta))
+        return self._feed()
+
+    def _reread(self) -> list[Event]:
+        """undeclared_tool_calls: the text of a held block that was not a call (_ucall_take) read again: its text as it
+        stood when it was held parsed again, the tail _prefixed held then held again, each delta since through feed()'s
+        steps (_take) - as the parser without the switch read them when they came.  A block in it is held and decided
+        the same way (its own text goes first: a stack)."""
+        out = []
+        while self.uwork:
+            kind, text = self.uwork.pop()
+            if kind == "raw":
+                out += self._take(text)
+            elif kind == "hold":
+                self._held = text
+            else:
+                self.buf += text
+                out += self._feed()
+        return out
+
+    def _ufeed(self, delta: str) -> list[Event]:
+        """feed() with undeclared_tool_calls: the same steps (_take), with the model's deltas kept for a replay (udeltas)
+        and the text of a held block that was not a call read again (_reread).  From an undeclared call on, every event
+        waits for finish() (uq).  From inside finish() the events go back as they are."""
+        live = not self.finishing
+        if live:
+            self.udeltas.append(delta)
+        out = self._take(delta)
+        out += self._reread()
+        if not live:
+            return out
+        if self.uq is not None:
+            self.uq += out
+            return []
+        for k, ev in enumerate(out):
+            if ev.kind == "_undeclared":
+                self.uq = out[k:]
+                return out[:k]
+        return out
+
+    def _copy(self) -> "OutputParser":
+        """The parser as it is (usnap): everything copied but the request's tools, which no read changes, and the model's
+        deltas (a replay feeds those after usnap_at from this parser's own).  The text still to be read again (uwork)
+        and the tail _prefixed holds are copied: they came before usnap_at."""
+        return copy.deepcopy(self, {id(self.schemas): self.schemas, id(self.aliases): self.aliases,
+                                    id(self.udeltas): []})
+
+    def _replay(self, reason: str | None, finish: bool) -> list[Event]:
+        """A cut, cancelled or failed turn with a block held: usnap goes on without the switch - its own text first, then
+        the model's deltas after usnap_at, as they came (finish() then, if `finish`) - and becomes this parser."""
+        snap = self.usnap
+        snap.undeclared_calls = False
+        out = snap._feed()                   # (not feed(""): that would move the tail _prefixed holds)
+        out += snap._reread()
+        for delta in self.udeltas[self.usnap_at:]:
+            out += snap.feed(delta)
+        if finish:
+            out += snap.finish(reason)
+        self.__dict__.update(snap.__dict__)
+        return out
+
+    def _settle_undeclared(self, events: list[Event], reason: str | None) -> list[Event]:
+        """finish(): each "_undeclared" event becomes the call (a turn that ended on a stop) or its text."""
+        out = []
+        for ev in events:
+            if ev.kind != "_undeclared":
+                out.append(ev)
+            elif reason in (None, "stop"):
+                self.undeclared += 1
+                if len(self.undeclared_names) < 5:
+                    self.undeclared_names.append(ev.call.name[:80])
+                out.append(Event("tool_call", call=ev.call))
+            else:
+                self.unread += 1
+                if len(self.unread_names) < 5:
+                    self.unread_names.append(ev.call.name[:80])
+                out.append(Event("content", ev.text))
+        return out
+
+    def _ucall_end(self, final_read: bool) -> list[Event]:
+        """finish(): a block the output ended inside ("ucall") is whole now, or text (strict_call_end with `final`, over
+        the tail _prefixed holds too, as #4701's final read in _finish sees it: a `<tool_call>` there settles a closing
+        sequence before it; the tail itself never holds the block's own end, it starts with no `</`).  The text after a
+        call is read on, the text of one that is not is read again as it came (_reread); either may hold the next one.
+        `final_read` (after that final read): a call that text leaves held after its closing tags gets that read too."""
+        out = []
+        while self.state == "ucall":
+            end = strict_call_end(self.buf[self.uat + len(CALL_START):] + self._held, final=True)
+            out += self._ucall_take(end if end >= 0 else -2)
+            out += self._feed()              # (a call: the text after it; not one: nothing is left, _reread has it)
+            out += self._reread()
+            if final_read and self.buf and self.state in ("call", "rcall", "invoke"):
+                self._final = True
+                out += self.feed("")
         return out
 
     def _reset_scan(self):
@@ -2628,6 +2921,8 @@ class OutputParser:
         return found[0] if len(found) == 1 else None
 
     def feed(self, delta: str) -> list[Event]:
+        if self.undeclared_calls:
+            return self._ufeed(delta)                 # (local) undeclared_tool_calls: the same steps, see _ufeed
         if self._held:
             delta, self._held = self._held + delta, ""
         self.buf += delta
@@ -2958,6 +3253,22 @@ class OutputParser:
                             self.buf = self.buf[j:]
                         return out
                     if gt >= 0 and (nl < 0 or gt < nl) and not self._callable(after[len(FUNC_START):gt].strip()):
+                        if (self.undeclared_calls and self.schemas and _strict_name(after[len(FUNC_START):gt], False)
+                                and not (self.recover and after[len(FUNC_START):gt] in _BARE_PREFIXES)):
+                            # (local) undeclared_tool_calls: held whole from its newlines on (see __init__), decided
+                            # in "ucall"
+                            j = i
+                            while j > 0 and self.buf[j - 1] == "\n":
+                                j -= 1
+                            if j > 0:
+                                out.append(Event("content", self._track(self.buf[:j])))
+                            self.buf = self.buf[j:]
+                            if not self.uheld and self.usnap is None:
+                                self.usnap, self.usnap_at = self._copy(), len(self.udeltas)
+                            self.uat, self.upos, self.uinvalue, self.uchecked = i - j, 0, False, 0
+                            self.uentry, self.uheld0, self.uraw = self.buf[i - j + len(CALL_START):], "", []
+                            self.state = "ucall"
+                            continue
                         self.unread += 1                 # logged by the server: otherwise "the model ignored my tool" is the only clue
                         if len(self.unread_names) < 5:
                             self.unread_names.append(after[len(FUNC_START):gt].strip()[:80])
@@ -2968,6 +3279,20 @@ class OutputParser:
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n"))))
                 self.buf = self.buf[i + len(CALL_START):]
                 self.state = "call"
+            elif self.state == "ucall":
+                # (local) undeclared_tool_calls: the `<tool_call>` at self.uat names a tool the request did not declare.
+                # The walk goes on where the last one stopped.  Inside a value, or on an end that is not settled
+                # (_close_unsettled), only a new tag can change its answer (a `>`; a `</<` follower, #6032 R1; a
+                # `<tool_call>` after a closing sequence, #4701), so it waits for a `<` or `>` (finish() decides the rest).
+                start = self.uat + len(CALL_START)
+                new = self.buf[max(start, self.uchecked):]
+                self.uchecked = len(self.buf)
+                if self.uinvalue and ">" not in new and "<" not in new:
+                    return out
+                end, self.upos, self.uinvalue = strict_walk(self.buf[start:], self.upos)
+                if end == -1:
+                    return out
+                out += self._ucall_take(end)
             elif self.state == "json":
                 # recover: `{"name": ..., "arguments": {...}}` inside the wrapper is the call once its </tool_call> has
                 # arrived and it names a declared tool; anything else is the text it is
@@ -3060,6 +3385,36 @@ class OutputParser:
                     self.state, self.lead = "call", False
 
     def finish(self, reason: str | None = None) -> list[Event]:
+        if not self.undeclared_calls:
+            return self._finish(reason)
+        # (local) undeclared_tool_calls: what finish adds comes after the events held since such a call (feed passes it
+        # on as it is now); then every "_undeclared" is settled by how the turn ended
+        self.finishing = True
+        if reason not in (None, "stop"):
+            if self.usnap is not None:
+                # cut, cancelled or failed with such a block held: the parser as it was before the block reads the rest
+                # without the switch, and becomes this one (its counts are the ones the server logs)
+                return self._replay(reason, True)
+            # nothing held: this parser is the one without the switch, and so is what finish reads (an answer that
+            # only comes out here - a code fence held around the reasoning's end - is read without it)
+            self.undeclared_calls = False
+            return self._finish(reason)
+        # a block the output ended inside is decided first (_ucall_end), so that the text of one that is not a call is
+        # read again before _finish adds the tail _prefixed holds, as the parser without the switch had it
+        tail = self._ucall_end(False)
+        tail += self._finish(reason)
+        held, self.uq = self.uq or [], None
+        return self._settle_undeclared(held + tail, reason)
+
+    def abort(self) -> list[Event]:
+        """(local) undeclared_tool_calls: the output ended in an error (the server sends no finish then).  What the switch
+        holds goes out as the parser without it had already sent it: the parser before the block reads the text since,
+        and becomes this one.  Nothing after finish() (the server's own retry, v0.2.16's (a), finishes a parser early)."""
+        if not self.undeclared_calls or self.usnap is None or self.finishing:
+            return []
+        return self._replay(None, False)
+
+    def _finish(self, reason: str | None = None) -> list[Event]:
         """End of generation: flush whatever is held (an unterminated tool call is returned as content; one that was
         already announced stays unfinished: its JSON is not closed and no "tool_call" follows it, #211).  `reason` is
         how the turn ended: calls waiting from the reasoning become real calls only on a natural stop (None = stop);
@@ -3082,6 +3437,7 @@ class OutputParser:
         if self.buf and self.state in ("call", "rcall", "invoke"):
             self._final = True                  # #4701: a call held after its closing tags (could a file's text go on?) is whole now
             out += self.feed("")
+        out += self._ucall_end(True)            # (local) undeclared_tool_calls: a block a read above opened (none if off)
         # The final feed may compact a still-incomplete streamed call again.
         self._restore_scan_body()
         if self.state == "rcall" and reason in (None, "stop"):

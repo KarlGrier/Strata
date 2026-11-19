@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
         {"architecture qwen35moe", [](ModelFacts& m) { m.arch = "qwen35moe"; }, "STRATA_DRAFT_CUM"},
         {"an empty draft vocabulary", [](ModelFacts& m) { m.draft_vocab = 0; }, "STRATA_DRAFT_CUM"},
         // r22 prefill_v2 (asked for by reset()): the kernels' K, the formats they take, a GPU they run on
-        {"expert n_ff 768", [](ModelFacts& m) { m.n_ff = 768; }, "STRATA_PREFILL_V2"},
+        {"expert n_ff 128 above the compiled", [](ModelFacts& m) { m.n_ff = strata::core::kCompiledGeometry.n_ff + 128; }, "STRATA_PREFILL_V2"},
         {"no IQ3_XXS gate/up or IQ4_NL down", [](ModelFacts& m) { m.expert_types = {"IQ2_S/IQ4_XS", "IQ3_S/Q8_0"}; },
          "STRATA_PREFILL_V2"},
         {"no GPU for the v2 kernels", [](ModelFacts& m) { m.gpus_v2 = 0; }, "STRATA_PREFILL_V2"},

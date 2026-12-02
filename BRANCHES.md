@@ -6,16 +6,17 @@ This fork holds the local patch series that run Strata on one PC (an RTX 5080 16
 
 | Model | Tag | Branch | Engine sha256 (first 12) |
 |---|---|---|---|
-| Qwen3.8-Flash-Next IQ3_S (port 8080) | `served-2026-11-09-afetch2` | `r23-adaptfetch` | 153ce47d3ef0 |
+| Qwen3.8-Flash-Next IQ3_S (port 8080) | `served-2026-11-24-p028x` | `r26-port0217` | f078f2684360 |
 | DeepSeek-V4.1-Flash (the DeepSeek daily) | `served-2026-10-27-ds41-daily` | `ds41-v026-daily` | 575de3a8df3f |
 
-The Qwen build runs with `STRATA_ADAPT_FETCH=2` and `STRATA_HC_UPMIX=1`. Its server is this branch's `serve/`.
+The Qwen build (P3) is our patch series on v0.2.17, with every default v0.2.9 to v0.2.17 added pinned off as its config sets them. Its server is this branch's `terminal/serve/`, and its picture reader is built from this branch's `terminal/tools/vision/`.
 
 ## Branches
 
 | Branch | Base | Our commits | What it is |
 |---|---|---|---|
-| `r23-adaptfetch` | v0.2.8 | 31 | **Served.** `r22-port028x` plus the PCIe share's fetch admission (upstream 24c6c2f68, PR 2964 by sergqwer, cherry-picked) and our two-GPU follow-up. |
+| `r26-port0217` | v0.2.17 | 39 | **Served** since 2026-11-24 (P3): our patch series on v0.2.17. |
+| `r23-adaptfetch` | v0.2.8 | 31 | Served 11-09 to 11-24; the rollback build. `r22-port028x` plus the PCIe share's fetch admission (upstream 24c6c2f68, PR 2964 by sergqwer, cherry-picked) and our two-GPU follow-up. |
 | `r22-port028x` | v0.2.8 | 29 | P028x: our patch series on v0.2.8. Served 10-30 to 11-09; the last commit is the model-mismatch guard (11-09). |
 | `r23-port0213` | v0.2.13 | 36 | The v0.2.13 port, with the fetch patch. Passed the switch checks on 11-10; the baseline gate is next. Not served. |
 | `r23-port0211` | v0.2.11 | 29 | The v0.2.11 port. Its baseline check passed under the 11-07 amended rule. The base the v0.2.13 port carries over. Not served. |
@@ -31,7 +32,8 @@ The Qwen build runs with `STRATA_ADAPT_FETCH=2` and `STRATA_HC_UPMIX=1`. Its ser
 
 | Tag | Served | Engine sha256 (first 12) | Built from (old local hash) |
 |---|---|---|---|
-| `served-2026-11-09-afetch2` | 2026-11-09 20:06 to now | 153ce47d3ef0 | f381bfdf5 |
+| `served-2026-11-24-p028x` | 2026-11-24 07:01 to now | f078f2684360 | 351f41343 |
+| `served-2026-11-09-afetch2` | 2026-11-09 20:06 to 2026-11-24 07:01 | 153ce47d3ef0 | f381bfdf5 |
 | `served-2026-11-09-p028x-upmix-guard` | 2026-11-09 11:39 to 20:06 | f4c4f654fb24 (unchanged) | 019b04dd2 |
 | `served-2026-10-30-p028x` | 2026-10-30 to 11-09 | f4c4f654fb24 | 8f7a48aab |
 | `served-2026-10-27-ds41-daily` | 2026-10-27 to now (DeepSeek) | 575de3a8df3f | v0.2.6 + local diff |

@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     unsetenv("STRATA_PREFILL_V2");   // read_model_facts probes the GPUs only when it is asked for: not here
+    unsetenv("STRATA_PEER_AUTONOMOUS");   // (r27) the router_q8k guard reads it: only the case below sets it
     std::vector<std::string> shards;
     try {
         ModelFacts real = strata::core::read_model_facts({argv[1]}, argc > 2 ? argv[2] : "");
@@ -112,6 +113,28 @@ int main(int argc, char** argv) {
         const std::string got = offs();
         const bool ok = got.find(c.want) != std::string::npos;
         std::printf("  %-38s -> off: %s%s\n", c.what, got.empty() ? "-" : got.c_str(), ok ? "" : "  FAIL");
+        fail += !ok;
+    }
+    // r27 (v0.2.24, #7310): STRATA_PEER_AUTONOMOUS=1 turns ROUTER_Q8K off on the real header
+    {
+        reset();
+        setenv("STRATA_PEER_AUTONOMOUS", "1", 1);
+        strata::core::run_patch_guards(real);
+        unsetenv("STRATA_PEER_AUTONOMOUS");
+        const std::string got = offs();
+        const bool ok = got.find("STRATA_ROUTER_Q8K") != std::string::npos;
+        std::printf("  %-38s -> off: %s%s\n", "STRATA_PEER_AUTONOMOUS=1", got.empty() ? "-" : got.c_str(), ok ? "" : "  FAIL");
+        fail += !ok;
+    }
+    // r27 review: STRATA_PEER_AUTONOMOUS=0 (upstream's "off") leaves ROUTER_Q8K on (the guard's negative case)
+    {
+        reset();
+        setenv("STRATA_PEER_AUTONOMOUS", "0", 1);
+        strata::core::run_patch_guards(real);
+        unsetenv("STRATA_PEER_AUTONOMOUS");
+        const std::string got = offs();
+        const bool ok = got.find("STRATA_ROUTER_Q8K") == std::string::npos;
+        std::printf("  %-38s -> off: %s%s\n", "STRATA_PEER_AUTONOMOUS=0", got.empty() ? "-" : got.c_str(), ok ? "" : "  FAIL");
         fail += !ok;
     }
     // the forced guard (the engine-level negative test's switch)

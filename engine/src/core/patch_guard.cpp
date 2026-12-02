@@ -183,6 +183,12 @@ int run_patch_guards(const ModelFacts& f) {
          [] { setenv_off("STRATA_SIDE_MIXER", "0"); }},
         {"router_q8k", "A.2: the doorbell writes the pool's Q8_K rows", "STRATA_ROUTER_Q8K=0",
          [](const ModelFacts& m) -> std::string {
+             // r27 (v0.2.24, #7310): STRATA_PEER_AUTONOMOUS runs a window with no host in it; its doorbell rings the peer
+             // card with a system fence after the ring (elementwise.cu) and the device plans every group.  Our Q8_K
+             // doorbell (doorbell_publish_q8k, its own kernel) was built and checked for the host-driven window only.
+             if (const char* pa = std::getenv("STRATA_PEER_AUTONOMOUS"); pa != nullptr && std::atoi(pa) != 0)
+                 return "STRATA_PEER_AUTONOMOUS=" + std::string(pa) +
+                        ": the peer-autonomous window (#7310) is not what the Q8_K doorbell was built for";
              if (m.n_embd % 256 != 0) return "n_embd " + str(m.n_embd) + " is not a multiple of a Q8_K superblock (256)";
              return "";
          },

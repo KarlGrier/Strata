@@ -259,33 +259,47 @@ class CollapsedUnderscoreNames(unittest.TestCase):
 
 
 class McpPrefixDrift(unittest.TestCase):
-    """A client that declares MCP tools as `mcp__server__tool` beside plain tools.  Qwen3.8-Flash-Next carries the
-    `mcp__` over to a plain tool (`mcp__web_fetch` for `web_fetch`), drops it from an MCP tool (`files__read_file`), or
-    keeps it and drops the server (`mcp__read_file`).  Each is a spelling of one declared tool; a different server name
-    or an ambiguous spelling stays text and is named for the client."""
+    """(local) Karl 2026-12-03 (R2 of the v0.2.24 port), his 2026-11-14 rule: a tool name goes out as the model wrote it,
+    never remapped.  Upstream f1f91d97b took three MCP spellings as a declared tool (`mcp__web_fetch` for a plain
+    `web_fetch`; `files__read_file` and `mcp__read_file` for `mcp__files__read_file`); this port keeps the daily's reading
+    (v0.2.17 port): none of them is that tool.  With the defaults the block stays text and is named for the client; with
+    the server's "undeclared_tool_calls": "call" it goes out as a call with the name exactly as written.  Upstream's other
+    cases here (a declared name wins; an ambiguous or other-server spelling stays text) are kept as they were."""
     TOOLS = [plain_tool("web_fetch"), plain_tool("memory"), plain_tool("mcp__files__read_file"),
              plain_tool("mcp__files__list_dir")]
+    SPELLINGS = ("mcp__web_fetch", "mcp__memory", "files__read_file", "mcp__read_file")
 
-    def calls(self, written, tools=None, width=0):
-        evs, parser = run_parser("Fetching it.\n" + call_text(written), tools or self.TOOLS, width)
+    def calls(self, written, tools=None, width=0, undeclared=False):
+        parser = OutputParser(thinking=False, tools=tools or self.TOOLS, stream_tools=True, declared_only=True)
+        parser.undeclared_calls = undeclared
+        text = "Fetching it.\n" + call_text(written)
+        evs = []
+        step = width or len(text)
+        for k in range(0, len(text), step):
+            evs += parser.feed(text[k:k + step])
+        evs += parser.finish("stop")
         return [e.call for e in evs if e.kind == "tool_call"], evs, parser
 
-    def test_the_prefix_on_a_plain_tool_is_that_tool(self):
-        for written, declared in (("mcp__web_fetch", "web_fetch"), ("mcp__memory", "memory")):
+    def test_the_mcp_spellings_are_not_a_declared_tool(self):
+        for written in self.SPELLINGS:
             for width in (0, 1, 5):
                 with self.subTest(written=written, width=width):
                     found, evs, parser = self.calls(written, width=width)
-                    self.assertEqual([c.name for c in found], [declared])
-                    self.assertEqual(found[0].arguments, {"url": "https://example.com"})
-                    self.assertEqual(text_of(evs).strip(), "Fetching it.")
-                    self.assertEqual((parser.unread, parser.unread_names), (0, []))
+                    self.assertEqual(found, [])
+                    self.assertIn(written, text_of(evs))
+                    self.assertEqual(parser.unread_names, [written])
 
-    def test_an_mcp_tool_without_its_prefix_or_server_is_that_tool(self):
-        for written in ("files__read_file", "mcp__read_file"):
-            for width in (0, 3):
+    def test_undeclared_calls_send_the_name_as_written(self):
+        for written in self.SPELLINGS:
+            for width in (0, 1, 5):
                 with self.subTest(written=written, width=width):
-                    found, _evs, _parser = self.calls(written, width=width)
-                    self.assertEqual([c.name for c in found], ["mcp__files__read_file"])
+                    found, evs, _parser = self.calls(written, width=width, undeclared=True)
+                    self.assertEqual([(c.name, c.arguments) for c in found], [(written, {"url": "https://example.com"})])
+                    self.assertEqual(text_of(evs).strip(), "Fetching it.")
+
+    def test_no_mcp_spelling_is_an_alias(self):
+        parser = OutputParser(thinking=False, tools=self.TOOLS, stream_tools=True, declared_only=True)
+        self.assertFalse(set(self.SPELLINGS) & set(parser.aliases))
 
     def test_a_declared_name_wins(self):
         tools = self.TOOLS + [plain_tool("mcp__web_fetch")]

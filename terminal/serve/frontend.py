@@ -1997,20 +1997,10 @@ class OutputParser:
             if isinstance(name, str) and name:
                 for prefix in ("tools.", "functions.", "default_api."):
                     aliases.setdefault(prefix + name, set()).add(name)
-        # A client that declares MCP tools as `mcp__server__tool` next to plain tools (`web_fetch`, `memory`): Qwen carries
-        # the prefix over to a plain tool (`mcp__web_fetch`), drops it from an MCP tool (`server__tool`), or keeps it and
-        # drops the server (`mcp__tool`, the #5281 last segment with its prefix).  Spellings of a declared name, under the
-        # same unambiguous-alias rule; a server name that differs (`mcp__serevr__tool`) is not guessed.
-        for name in self.schemas:
-            if not isinstance(name, str) or not name or "." in name:
-                continue
-            if name.startswith("mcp__"):
-                rest = name[len("mcp__"):]
-                if "__" in rest:
-                    aliases.setdefault(rest, set()).add(name)
-                    aliases.setdefault("mcp__" + rest.rsplit("__", 1)[1], set()).add(name)
-            elif "__" not in name:
-                aliases.setdefault("mcp__" + name, set()).add(name)
+        # (local) Karl 2026-12-03 (R2 of the v0.2.24 port), his 2026-11-14 rule - a tool name goes out as the model wrote it,
+        # never remapped: upstream f1f91d97b's three MCP prefix spellings (`mcp__web_fetch` for a plain `web_fetch`;
+        # `server__tool` and `mcp__tool` for `mcp__server__tool`) are NOT aliases here, as on the daily (v0.2.17 port).  Such a
+        # name is undeclared: text named for the client, or - with "undeclared_tool_calls": "call" - a call with that name.
         self.aliases = {alias: next(iter(names)) for alias, names in aliases.items()
                         if len(names) == 1 and alias not in self.schemas}
         self.unread = 0              # #3441: `<tool_call>` blocks that opened like a call and were returned as text

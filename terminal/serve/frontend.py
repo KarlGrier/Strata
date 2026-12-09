@@ -2374,10 +2374,18 @@ class OutputParser:
         return -1
 
     def _fenced_at(self, i: int) -> bool:
-        """The reasoning text before self.buf[i] leaves it inside a code fence (``` or ~~~)."""
+        """The reasoning text before self.buf[i] leaves it inside a code fence (``` or ~~~).  Not when the tag is glued to
+        the fence's closing run: a line that is only that run (as long as the opener at least, #4702) before the tag
+        closes the fence, so the tag is outside it - upstream's EMPTY-0229 case (a16119dac: "```</think>```python ...",
+        the draft block's fence, the tag, the answer), which `_quoted_think_end` already reads as the end of the
+        thinking.  The hold is for a tag written INSIDE the fence, as code."""
         snap = self._snap()
         self._track(self.buf[:i])
         fenced = bool(self.fence)
+        if fenced:
+            s = self.line.lstrip()
+            if s and s[0] == self.fence[0] and s == s[0] * len(s) and len(s) >= len(self.fence):
+                fenced = False
         self._restore(snap)
         return fenced
 

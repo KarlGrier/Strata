@@ -219,6 +219,32 @@ class FencedThinkEnd(unittest.TestCase):
                 evs = run(thought, width)
                 self.assertEqual(joined(evs, "reasoning") + "</think>" + joined(evs, "content"), thought)
 
+    def test_a_tag_glued_to_the_closing_fence_ends_the_thinking(self):
+        """(r29 re-fit) upstream's EMPTY-0229 (a16119dac): a draft block in the thinking closed with the tag glued to its fence,
+        then the answer - the fence is closed, so the tag ends the thinking and is not held (held, it stayed reasoning)."""
+        f3, f4 = "`" * 3, "`" * 4
+        block = "python\ndef f(n):\n    return n > 1\n"
+        for text, thought, answer in ((f3 + block + f3 + "</think>" + f3 + block + f3, f3 + block + f3, f3 + block + f3),
+                                      ("x\n" + f3 + block + "  " + f4 + "</think>ok", "x\n" + f3 + block + "  " + f4, "ok"),
+                                      ("~~~\nx = 1\n~~~</think>done", "~~~\nx = 1\n~~~", "done")):
+            for width in (1, 2, 7, 100_000):
+                with self.subTest(text=text[:12], width=width):
+                    evs = run(text, width)
+                    self.assertEqual((joined(evs, "reasoning"), joined(evs, "content")), (thought, answer))
+
+    def test_a_tag_after_code_on_a_fence_line_is_still_held(self):
+        """NEGATIVE CONTROLS for the glued rule: a tag after code text on its line, after a shorter run inside a longer fence, or after
+        the other fence character, is inside the fence - held, reasoning once the fence closes."""
+        f3, f4 = "`" * 3, "`" * 4
+        for thought in ("t:\n" + f3 + "\nx = 1</think>\n" + f3 + "\nmore.\n",
+                        "t:\n" + f4 + "\n" + f3 + "</think>\n" + f4 + "\nmore.\n",
+                        "t:\n" + f3 + "\n~~~</think>\n" + f3 + "\nmore.\n"):
+            text = thought + "</think>\n\nanswer"
+            for width in (1, 7, 100_000):
+                with self.subTest(thought=thought[:20], width=width):
+                    evs = run(text, width)
+                    self.assertEqual((joined(evs, "reasoning"), joined(evs, "content")), (thought, "answer"))
+
 
 class OverHttp(unittest.TestCase):
     def test_finish_reasons_and_block_order(self):
